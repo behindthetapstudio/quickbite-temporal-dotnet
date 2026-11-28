@@ -1,0 +1,7 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/QuickBite.Core/QuickBite.Core.csproj" />
+    <Project Path="src/QuickBite.Worker/QuickBite.Worker.csproj" />
+    <Project Path="src/QuickBite.Web/QuickBite.Web.csproj" />
+  </Folder>
+</Solution>

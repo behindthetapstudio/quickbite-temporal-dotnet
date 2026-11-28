@@ -1,0 +1,20 @@
+@inherits LayoutComponentBase
+
+<header class="topbar">
+    <a class="brand" href="/">🍛 QuickBite</a>
+    <nav>
+        <NavLink href="/" Match="NavLinkMatch.All">Order food</NavLink>
+        <NavLink href="/restaurant">Restaurant app</NavLink>
+        <NavLink href="/rider">Rider app</NavLink>
+        <NavLink href="/ops">Ops dashboard</NavLink>
+        <a href="http://localhost:8233" target="_blank">Temporal UI ↗</a>
+    </nav>
+</header>
+
+<main class="container">
+    @Body
+</main>
+
+<div id="blazor-error-ui">
+    Something went wrong. <a href="" class="reload">Reload</a>
+</div>

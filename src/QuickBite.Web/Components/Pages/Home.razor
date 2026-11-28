@@ -1,0 +1,114 @@
+@page "/"
+@inject OrderService Orders
+@inject NavigationManager Nav
+
+<PageTitle>QuickBite · Order food</PageTitle>
+
+<h1>Hungry?</h1>
+<p class="muted">Every order runs as a durable Temporal workflow.</p>
+
+<div class="card form">
+    <label>Restaurant
+        <select value="@restaurantId" @onchange="OnRestaurantChanged">
+            @foreach (var r in RestaurantDirectory.All)
+            {
+                <option value="@r.Id">@r.Name (@r.Area)</option>
+            }
+        </select>
+    </label>
+
+    <table class="menu">
+        @foreach (var item in Restaurant.Menu)
+        {
+            <tr>
+                <td><span class="dot @(item.Veg ? "veg" : "nonveg")"></span> @item.Name</td>
+                <td class="num">Rs @item.Price</td>
+                <td class="qty"><input type="number" min="0" max="10" @bind="qty[item.Id]" @bind:event="oninput" /></td>
+            </tr>
+        }
+        <tr class="total"><td>Items total</td><td class="num">Rs @ItemsTotal</td><td></td></tr>
+    </table>
+
+    <label>Deliver to
+        <select @bind="deliveryIndex">
+            @for (var i = 0; i < DeliveryPoints.All.Count; i++)
+            {
+                <option value="@i">@DeliveryPoints.All[i].Name</option>
+            }
+        </select>
+    </label>
+
+    <label>Your name <input @bind="name" /></label>
+    <label>Phone <input @bind="phone" /></label>
+
+    <details>
+        <summary>Demo settings (seconds)</summary>
+        <label>Customer must pay within <input type="number" @bind="paymentWindow" /></label>
+        <label>Restaurant must accept within <input type="number" @bind="restaurantAccept" /></label>
+        <label>Kitchen SLA <input type="number" @bind="kitchenSla" /></label>
+        <label>Rider must accept within <input type="number" @bind="riderOffer" /></label>
+        <label>Feedback SMS after <input type="number" @bind="feedbackDelay" /></label>
+        <label class="check"><input type="checkbox" @bind="flaky" /> Simulate gateway timeouts (first 2 attempts fail)</label>
+    </details>
+
+    <button class="primary" disabled="@(busy || ItemsTotal == 0)" @onclick="PlaceAsync">
+        @(busy ? "Placing order…" : "Place order")
+    </button>
+    @if (error is not null)
+    {
+        <p class="error">@error</p>
+    }
+</div>
+
+@code {
+    private string restaurantId = RestaurantDirectory.All[0].Id;
+    private Dictionary<string, int> qty = new();
+    private int deliveryIndex;
+    private string name = "Raghu";
+    private string phone = "+91 98450 12345";
+    private int paymentWindow = 300, restaurantAccept = 60, kitchenSla = 180, riderOffer = 30, feedbackDelay = 60;
+    private bool flaky = true, busy;
+    private string? error;
+
+    private Restaurant Restaurant => RestaurantDirectory.Get(restaurantId);
+    private decimal ItemsTotal => Restaurant.Menu.Sum(m => m.Price * qty.GetValueOrDefault(m.Id));
+
+    protected override void OnInitialized() => ResetQuantities();
+
+    private void OnRestaurantChanged(ChangeEventArgs e)
+    {
+        restaurantId = e.Value?.ToString() ?? restaurantId;
+        ResetQuantities();
+    }
+
+    private void ResetQuantities()
+    {
+        qty = Restaurant.Menu.ToDictionary(m => m.Id, _ => 0);
+        qty[Restaurant.Menu[0].Id] = 2; // something in the cart for quick demos
+    }
+
+    private async Task PlaceAsync()
+    {
+        busy = true;
+        error = null;
+        try
+        {
+            var point = DeliveryPoints.All[deliveryIndex];
+            var lines = qty.Where(q => q.Value > 0).Select(q => new OrderLine(q.Key, q.Value)).ToList();
+            var order = new FoodOrder(
+                OrderService.NewOrderId(), name, phone, restaurantId, lines, point.Point, point.Name,
+                new OrderSettings(paymentWindow, restaurantAccept, kitchenSla, riderOffer, 5, feedbackDelay, flaky));
+
+            var id = await Orders.PlaceOrderAsync(order);
+            Nav.NavigateTo($"/track/{id}");
+        }
+        catch (Exception ex)
+        {
+            error = $"Could not place the order: {ex.Message}. Is the Temporal dev server running?";
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}

@@ -1,0 +1,33 @@
+<span class="badge @CssClass">@Label</span>
+
+@code {
+    [Parameter, EditorRequired] public OrderStage Stage { get; set; }
+
+    private string Label => Stage switch
+    {
+        OrderStage.Placed => "Placed",
+        OrderStage.AwaitingPayment => "Awaiting payment",
+        OrderStage.Paid => "Paid",
+        OrderStage.AwaitingRestaurant => "Awaiting restaurant",
+        OrderStage.Preparing => "Preparing",
+        OrderStage.SearchingRider => "Finding rider",
+        OrderStage.AwaitingRiderResponse => "Rider offer sent",
+        OrderStage.RiderAssigned => "Rider assigned",
+        OrderStage.PickedUp => "On the way",
+        OrderStage.Delivered => "Delivered",
+        OrderStage.Cancelled => "Cancelled",
+        OrderStage.RestaurantRejected => "Restaurant declined",
+        OrderStage.NoRiderFound => "No rider",
+        OrderStage.PaymentExpired => "Payment expired",
+        OrderStage.PaymentFailed => "Payment failed",
+        _ => Stage.ToString(),
+    };
+
+    private string CssClass => Stage switch
+    {
+        OrderStage.Delivered => "ok",
+        OrderStage.Cancelled or OrderStage.RestaurantRejected or OrderStage.NoRiderFound or OrderStage.PaymentExpired or OrderStage.PaymentFailed => "bad",
+        OrderStage.Preparing or OrderStage.RiderAssigned or OrderStage.PickedUp => "live",
+        _ => "wait",
+    };
+}

@@ -1,0 +1,115 @@
+@page "/restaurant"
+@implements IDisposable
+@inject OrderService Orders
+@inject LiveEventBus Bus
+
+<PageTitle>QuickBite · Restaurant app</PageTitle>
+
+<h1>Restaurant partner app</h1>
+<p class="muted">The tablet on the restaurant counter. Open it in a second browser window.</p>
+
+<div class="card row">
+    <label>Restaurant
+        <select value="@restaurantId" @onchange="OnRestaurantChanged">
+            <option value="">— pick a restaurant —</option>
+            @foreach (var r in RestaurantDirectory.All)
+            {
+                <option value="@r.Id">@r.Name</option>
+            }
+        </select>
+    </label>
+    @if (restaurantId != "")
+    {
+        <button @onclick="RefreshAsync">Refresh</button>
+    }
+</div>
+
+@if (message is not null)
+{
+    <p class="note">@message</p>
+}
+
+@if (restaurantId != "" && orders.Count == 0)
+{
+    <div class="card"><p class="muted">No open orders. Waiting…</p></div>
+}
+
+@foreach (var o in orders)
+{
+    <div class="card job @(o.Stage == OrderStage.AwaitingRestaurant ? "offer" : "")">
+        <div class="row">
+            <StageBadge Stage="o.Stage" />
+            <strong>@o.OrderId</strong>
+            <span class="muted">for @o.CustomerName</span>
+        </div>
+        <p>@o.ItemsSummary</p>
+
+        @if (o.Stage == OrderStage.AwaitingRestaurant)
+        {
+            <div class="row">
+                <label>Ready in (min) <input type="number" min="5" max="90" @bind="prepMinutes" /></label>
+                <button class="primary" @onclick="() => AcceptAsync(o.OrderId)">Accept</button>
+                <button @onclick="() => RejectAsync(o.OrderId)">Reject (out of stock)</button>
+            </div>
+        }
+        else if (o.Stage == OrderStage.Preparing)
+        {
+            <button class="primary" @onclick="() => ReadyAsync(o.OrderId)">Food is ready</button>
+        }
+    </div>
+}
+
+@code {
+    private string restaurantId = "";
+    private List<OrderStatus> orders = [];
+    private string? message;
+    private int prepMinutes = 15;
+
+    protected override void OnInitialized() => Bus.EventReceived += OnEvent;
+
+    private async Task OnRestaurantChanged(ChangeEventArgs e)
+    {
+        restaurantId = e.Value?.ToString() ?? "";
+        message = null;
+        await RefreshAsync();
+    }
+
+    private void OnEvent(OrderEvent e)
+    {
+        if (restaurantId == "") return;
+        var relevant = e.RestaurantId == restaurantId || orders.Any(o => o.OrderId == e.OrderId);
+        if (!relevant) return;
+        _ = InvokeAsync(async () => { await RefreshAsync(); StateHasChanged(); });
+    }
+
+    private async Task RefreshAsync()
+    {
+        if (restaurantId == "") { orders = []; return; }
+        try { orders = await Orders.OrdersForRestaurantAsync(restaurantId); }
+        catch (Exception ex) { message = $"Could not load orders: {ex.Message}"; }
+    }
+
+    private Task AcceptAsync(string id) => Run(async () =>
+        message = await Orders.AcceptOrderAsync(id, restaurantId, prepMinutes));
+
+    private Task RejectAsync(string id) => Run(async () =>
+    {
+        await Orders.RejectOrderAsync(id, restaurantId, "item out of stock");
+        message = "Rejected. The customer gets a full refund.";
+    });
+
+    private Task ReadyAsync(string id) => Run(async () =>
+    {
+        await Orders.MarkFoodReadyAsync(id, restaurantId);
+        message = "Marked ready. Finding a rider.";
+    });
+
+    private async Task Run(Func<Task> action)
+    {
+        try { await action(); }
+        catch (Exception ex) { message = ex.Message; } // e.g. the validator's "timed out" rejection
+        await RefreshAsync();
+    }
+
+    public void Dispose() => Bus.EventReceived -= OnEvent;
+}

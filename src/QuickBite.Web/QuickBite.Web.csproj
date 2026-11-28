@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <!-- Blazor (Interactive Server) UI + minimal REST API. It never runs workflow code itself:
+       it only starts, signals, updates and queries workflows through ITemporalClient. -->
+  <PropertyGroup>
+    <UserSecretsId>quickbite-web-7f3a</UserSecretsId>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Temporalio.Extensions.Hosting" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\QuickBite.Core\QuickBite.Core.csproj" />
+  </ItemGroup>
+</Project>

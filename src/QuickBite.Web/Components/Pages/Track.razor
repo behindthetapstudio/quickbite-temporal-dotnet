@@ -1,0 +1,242 @@
+@page "/track/{Id}"
+@implements IDisposable
+@using Microsoft.Extensions.Options
+@inject OrderService Orders
+@inject LiveEventBus Bus
+@inject IConfiguration Config
+@inject IOptions<PaymentOptions> PayOptions
+@inject IJSRuntime JS
+
+<PageTitle>Order @Id</PageTitle>
+
+<h1>Order @Id</h1>
+
+@if (status is null)
+{
+    <div class="card"><p>@(loadError ?? "Loading…")</p></div>
+}
+else
+{
+    <div class="card">
+        <div class="row">
+            <StageBadge Stage="status.Stage" />
+            <strong>@status.RestaurantName</strong>
+            <span class="muted">→ @status.DeliveryAddress</span>
+        </div>
+        <p class="muted">@status.ItemsSummary @(status.Total is not null ? $"· Rs {status.Total} incl. Rs {status.DeliveryFee} delivery" : "")</p>
+
+        <ol class="steps">
+            @foreach (var step in Steps)
+            {
+                <li class="@StepState(step)">@StepLabel(step)</li>
+            }
+        </ol>
+
+        @if (status.Stage == OrderStage.AwaitingPayment)
+        {
+            <div class="paybox">
+                <p>Amount due: <strong>Rs @status.Total</strong></p>
+                @if (Pay.IsRazorpay)
+                {
+                    <button class="primary" @onclick="OpenCheckoutAsync">Pay Rs @status.Total with Razorpay</button>
+                    <p class="muted small">Test mode: UPI <code>success@razorpay</code> (or <code>failure@razorpay</code>),
+                        or card 4100 2800 0000 1007 with any CVV and a future expiry.</p>
+                }
+                else
+                {
+                    <button class="primary" @onclick="SimulatePaymentAsync">Pay Rs @status.Total (simulated)</button>
+                    <p class="muted small">Fake gateway. Set Payments:Provider = Razorpay for real test payments.</p>
+                }
+            </div>
+        }
+
+        @if (status.PaymentId is not null)
+        {
+            <p class="small">Payment: <code>@status.PaymentId</code>
+                @if (status.RefundedAmount > 0) { <span> · <strong>Rs @status.RefundedAmount refunded</strong></span> }
+            </p>
+        }
+        @if (status.RiderName is not null)
+        {
+            <p>Your rider: <strong>@status.RiderName</strong></p>
+        }
+        @if (status.DeliveryOtp is not null && status.Stage == OrderStage.PickedUp)
+        {
+            <p class="otp">Delivery OTP: <strong>@status.DeliveryOtp</strong> <span class="muted small">(share with the rider)</span></p>
+        }
+
+        @if (status.Stage < OrderStage.PickedUp)
+        {
+            <div class="row">
+                <input @bind="cancelReason" placeholder="Reason (optional)" />
+                <button class="danger" @onclick="CancelAsync">Cancel order</button>
+            </div>
+        }
+        @if (message is not null)
+        {
+            <p class="note">@message</p>
+        }
+
+        <p class="muted small">
+            <a href="@($"{Config["Temporal:UiBaseUrl"]}/namespaces/default/workflows/{Id}")" target="_blank">
+                Open this order's event history in Temporal UI ↗</a>
+        </p>
+    </div>
+
+    <h2>Live timeline</h2>
+    <ul class="timeline">
+        @foreach (var e in status.Timeline.Reverse())
+        {
+            <li><time>@e.At.ToLocalTime().ToString("HH:mm:ss")</time> @e.Message</li>
+        }
+    </ul>
+}
+
+@code {
+    [Parameter] public string Id { get; set; } = "";
+
+    private OrderStatus? status;
+    private string? loadError, message, cancelReason;
+    private DotNetObjectReference<Track>? selfRef;
+    private PaymentOptions Pay => PayOptions.Value;
+
+    private static readonly OrderStage[] Steps =
+    [
+        OrderStage.AwaitingPayment, OrderStage.AwaitingRestaurant, OrderStage.Preparing,
+        OrderStage.AwaitingRiderResponse, OrderStage.PickedUp, OrderStage.Delivered,
+    ];
+
+    protected override async Task OnInitializedAsync()
+    {
+        Bus.EventReceived += OnEvent;
+        await RefreshAsync();
+    }
+
+    private void OnEvent(OrderEvent e)
+    {
+        if (e.OrderId != Id) return;
+        _ = InvokeAsync(async () => { await RefreshAsync(); StateHasChanged(); });
+    }
+
+    private async Task RefreshAsync()
+    {
+        try
+        {
+            // The query is the source of truth; events only tell us *when* to re-read it.
+            status = await Orders.GetStatusAsync(Id);
+            loadError = null;
+        }
+        catch (Exception ex)
+        {
+            loadError = $"Waiting for the worker… ({ex.Message})";
+        }
+    }
+
+    // ---------- Payment ----------
+
+    private async Task OpenCheckoutAsync()
+    {
+        if (status?.GatewayOrderId is null || status.Total is null) return;
+        selfRef ??= DotNetObjectReference.Create(this);
+        message = null;
+        await JS.InvokeVoidAsync("quickbitePay.open", new
+        {
+            keyId = Pay.KeyId,
+            amountPaise = (long)Math.Round(status.Total.Value * 100m),
+            gatewayOrderId = status.GatewayOrderId,
+            description = status.ItemsSummary,
+            customerName = status.CustomerName,
+            phone = "",
+            orderId = Id,
+        }, selfRef);
+    }
+
+    [JSInvokable]
+    public async Task OnPaid(string paymentId, string razorpayOrderId, string signature)
+    {
+        // Verify against OUR gateway order id (from the workflow), never the one the browser sent back.
+        var expectedOrder = status?.GatewayOrderId ?? "";
+        if (!PaymentSignatures.VerifyCheckout(expectedOrder, paymentId, signature, Pay.KeySecret))
+        {
+            message = "Payment response failed signature check, so it was ignored.";
+            StateHasChanged();
+            return;
+        }
+
+        await Orders.ReportPaymentAsync(Id, new PaymentNotice(expectedOrder, paymentId, "checkout callback"));
+        message = "Payment received. Confirming with Razorpay…";
+        await RefreshAsync();
+        StateHasChanged();
+    }
+
+    [JSInvokable]
+    public Task OnFailed(string reason)
+    {
+        message = $"Payment failed: {reason}. You can try again.";
+        StateHasChanged();
+        return Task.CompletedTask;
+    }
+
+    [JSInvokable]
+    public Task OnDismissed()
+    {
+        message ??= "Payment window closed. Your order is held until the payment window expires.";
+        StateHasChanged();
+        return Task.CompletedTask;
+    }
+
+    private async Task SimulatePaymentAsync()
+    {
+        if (status?.GatewayOrderId is null) return;
+        var fakePaymentId = $"pay_sim_{Guid.NewGuid():N}"[..20];
+        await Orders.ReportPaymentAsync(Id, new PaymentNotice(status.GatewayOrderId, fakePaymentId, "simulator"));
+        message = "Simulated payment sent.";
+    }
+
+    // ---------- Cancel ----------
+
+    private async Task CancelAsync()
+    {
+        try { message = await Orders.CancelAsync(Id, cancelReason ?? ""); }
+        catch (Exception ex) { message = ex.Message; }
+        await RefreshAsync();
+    }
+
+    // ---------- Progress steps ----------
+
+    private string StepState(OrderStage step)
+    {
+        if (status is null) return "";
+        if (status.Stage >= OrderStage.Cancelled) return "stopped";
+        if (status.Stage == OrderStage.Delivered || Group(status.Stage) > step) return "done";
+        if (Group(status.Stage) == step) return "current";
+        return "";
+    }
+
+    // Collapse detailed stages into the steps shown to the customer.
+    private static OrderStage Group(OrderStage s) => s switch
+    {
+        <= OrderStage.AwaitingPayment => OrderStage.AwaitingPayment,
+        OrderStage.Paid or OrderStage.AwaitingRestaurant => OrderStage.AwaitingRestaurant,
+        OrderStage.Preparing => OrderStage.Preparing,
+        OrderStage.SearchingRider or OrderStage.AwaitingRiderResponse or OrderStage.RiderAssigned => OrderStage.AwaitingRiderResponse,
+        OrderStage.PickedUp => OrderStage.PickedUp,
+        _ => OrderStage.Delivered,
+    };
+
+    private static string StepLabel(OrderStage s) => s switch
+    {
+        OrderStage.AwaitingPayment => "Payment",
+        OrderStage.AwaitingRestaurant => "Restaurant confirms",
+        OrderStage.Preparing => "Preparing",
+        OrderStage.AwaitingRiderResponse => "Rider assigned",
+        OrderStage.PickedUp => "On the way",
+        _ => "Delivered",
+    };
+
+    public void Dispose()
+    {
+        Bus.EventReceived -= OnEvent;
+        selfRef?.Dispose();
+    }
+}

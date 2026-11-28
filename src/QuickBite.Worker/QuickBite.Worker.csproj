@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk.Worker">
+  <!-- The worker process: polls the "quickbite-orders" task queue and executes workflows + activities.
+       Kill it mid-order, start it again, and the order carries on where it left off. -->
+  <PropertyGroup>
+    <UserSecretsId>quickbite-worker-7f3a</UserSecretsId>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Temporalio.Extensions.Hosting" />
+    <PackageReference Include="Microsoft.Extensions.Http" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\QuickBite.Core\QuickBite.Core.csproj" />
+  </ItemGroup>
+</Project>

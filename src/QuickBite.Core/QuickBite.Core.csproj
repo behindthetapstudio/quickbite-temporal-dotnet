@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Shared contracts + the workflow + activities.
+       The Worker runs them; the Web app starts/signals/updates/queries them. -->
+  <ItemGroup>
+    <PackageReference Include="Temporalio" />
+  </ItemGroup>
+</Project>

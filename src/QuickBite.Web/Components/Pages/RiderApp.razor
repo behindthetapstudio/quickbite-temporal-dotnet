@@ -1,0 +1,126 @@
+@page "/rider"
+@implements IDisposable
+@inject OrderService Orders
+@inject LiveEventBus Bus
+
+<PageTitle>QuickBite · Rider app</PageTitle>
+
+<h1>Rider app</h1>
+<p class="muted">Open this in a third window (or on your phone on the same network).</p>
+
+<div class="card row">
+    <label>I am
+        <select value="@riderId" @onchange="OnRiderChanged">
+            <option value="">— pick a rider —</option>
+            @foreach (var r in RiderDirectory.All)
+            {
+                <option value="@r.Id">@r.Name (@r.Vehicle)</option>
+            }
+        </select>
+    </label>
+    @if (riderId != "")
+    {
+        <button @onclick="RefreshAsync">Refresh</button>
+    }
+</div>
+
+@if (message is not null)
+{
+    <p class="note">@message</p>
+}
+
+@if (riderId != "" && jobs.Count == 0)
+{
+    <div class="card"><p class="muted">No delivery requests right now. Waiting…</p></div>
+}
+
+@foreach (var job in jobs)
+{
+    <div class="card job @(job.Stage == OrderStage.AwaitingRiderResponse ? "offer" : "")">
+        <div class="row">
+            <StageBadge Stage="job.Stage" />
+            <strong>@job.OrderId</strong>
+        </div>
+        <p>Pick up at <strong>@job.RestaurantName</strong><br />
+           <span class="muted">Deliver to @job.CustomerName · @job.DeliveryAddress</span></p>
+
+        @switch (job.Stage)
+        {
+            case OrderStage.AwaitingRiderResponse:
+                <div class="row">
+                    <button class="primary" @onclick="() => AcceptAsync(job.OrderId)">Accept delivery</button>
+                    <button @onclick="() => DeclineAsync(job.OrderId)">Decline</button>
+                </div>
+                break;
+            case OrderStage.RiderAssigned:
+                <button class="primary" @onclick="() => PickedUpAsync(job.OrderId)">Picked up</button>
+                break;
+            case OrderStage.PickedUp:
+                <div class="row">
+                    <label>Customer OTP <input @bind="otp" maxlength="4" /></label>
+                    <button class="primary" @onclick="() => DeliverAsync(job.OrderId)">Mark delivered</button>
+                </div>
+                break;
+        }
+    </div>
+}
+
+@code {
+    private string riderId = "";
+    private List<OrderStatus> jobs = [];
+    private string? message;
+    private string otp = "";
+
+    protected override void OnInitialized() => Bus.EventReceived += OnEvent;
+
+    private async Task OnRiderChanged(ChangeEventArgs e)
+    {
+        riderId = e.Value?.ToString() ?? "";
+        message = null;
+        await RefreshAsync();
+    }
+
+    private void OnEvent(OrderEvent e)
+    {
+        if (riderId == "") return;
+        var relevant = e.RiderId == riderId || jobs.Any(j => j.OrderId == e.OrderId);
+        if (!relevant) return;
+        _ = InvokeAsync(async () => { await RefreshAsync(); StateHasChanged(); });
+    }
+
+    private async Task RefreshAsync()
+    {
+        if (riderId == "") { jobs = []; return; }
+        try { jobs = await Orders.JobsForRiderAsync(riderId); }
+        catch (Exception ex) { message = $"Could not load jobs: {ex.Message}"; }
+    }
+
+    private Task AcceptAsync(string id) => Run(async () =>
+    {
+        var job = await Orders.AcceptDeliveryAsync(id, riderId);
+        message = $"Accepted. Head to {job.RestaurantName}, {job.RestaurantArea}.";
+    });
+
+    private Task DeclineAsync(string id) => Run(async () =>
+    {
+        await Orders.DeclineDeliveryAsync(id, riderId);
+        message = "Declined. The order goes to the next nearest rider.";
+    });
+
+    private Task PickedUpAsync(string id) => Run(() => Orders.MarkPickedUpAsync(id, riderId));
+
+    private Task DeliverAsync(string id) => Run(async () =>
+    {
+        message = await Orders.ConfirmDeliveryAsync(id, riderId, otp);
+        otp = "";
+    });
+
+    private async Task Run(Func<Task> action)
+    {
+        try { await action(); }
+        catch (Exception ex) { message = ex.Message; } // e.g. "Wrong OTP" from the update validator
+        await RefreshAsync();
+    }
+
+    public void Dispose() => Bus.EventReceived -= OnEvent;
+}

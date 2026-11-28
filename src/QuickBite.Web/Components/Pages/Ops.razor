@@ -1,0 +1,76 @@
+@page "/ops"
+@implements IDisposable
+@inject OrderService Orders
+@inject LiveEventBus Bus
+@inject IConfiguration Config
+
+<PageTitle>QuickBite · Ops dashboard</PageTitle>
+
+<h1>Ops dashboard</h1>
+<p class="muted">Built entirely from Temporal's visibility API and workflow queries. No database of our own.</p>
+
+<button @onclick="RefreshAsync">Refresh</button>
+
+<table class="grid">
+    <thead>
+        <tr><th>Order</th><th>Started</th><th>Execution</th><th>Stage</th><th>Restaurant</th><th>Rider</th><th></th></tr>
+    </thead>
+    <tbody>
+        @foreach (var row in rows)
+        {
+            <tr>
+                <td><a href="/track/@row.Summary.Id">@row.Summary.Id</a></td>
+                <td>@row.Summary.StartedAt.ToLocalTime().ToString("dd MMM HH:mm:ss")</td>
+                <td>@row.Summary.Status</td>
+                <td>@if (row.Status is not null) { <StageBadge Stage="row.Status.Stage" /> }</td>
+                <td>@row.Status?.RestaurantName</td>
+                <td>@row.Status?.RiderName</td>
+                <td><a href="@($"{Config["Temporal:UiBaseUrl"]}/namespaces/default/workflows/{row.Summary.Id}")" target="_blank">history ↗</a></td>
+            </tr>
+        }
+    </tbody>
+</table>
+
+@if (error is not null)
+{
+    <p class="error">@error</p>
+}
+
+@code {
+    private record Row(WorkflowSummary Summary, OrderStatus? Status);
+
+    private List<Row> rows = [];
+    private string? error;
+
+    protected override async Task OnInitializedAsync()
+    {
+        Bus.EventReceived += OnEvent;
+        await RefreshAsync();
+    }
+
+    private void OnEvent(OrderEvent e) =>
+        _ = InvokeAsync(async () => { await RefreshAsync(); StateHasChanged(); });
+
+    private async Task RefreshAsync()
+    {
+        try
+        {
+            var list = await Orders.ListRecentAsync();
+            var result = new List<Row>();
+            foreach (var w in list)
+            {
+                OrderStatus? s = null;
+                try { s = await Orders.GetStatusAsync(w.Id); } catch { /* worker offline */ }
+                result.Add(new Row(w, s));
+            }
+            rows = result;
+            error = null;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+    }
+
+    public void Dispose() => Bus.EventReceived -= OnEvent;
+}
